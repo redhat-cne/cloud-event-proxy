@@ -33,7 +33,11 @@ type AuthenticatedClient struct {
 
 // rejectInsecureRedirect refuses to follow a redirect to a non-HTTPS target so
 // that a credential-bearing request cannot be downgraded to cleartext.
-func rejectInsecureRedirect(req *http.Request, _ []*http.Request) error {
+func rejectInsecureRedirect(req *http.Request, via []*http.Request) error {
+	// A custom redirect policy replaces net/http's default limit.
+	if len(via) >= 10 {
+		return fmt.Errorf("stopped after 10 redirects")
+	}
 	if req.URL.Scheme != "https" {
 		return fmt.Errorf("refusing to follow redirect to non-HTTPS URL %q", req.URL.Redacted())
 	}
