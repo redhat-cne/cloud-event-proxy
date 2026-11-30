@@ -756,3 +756,27 @@ func Test_ExtractMetrics(t *testing.T) {
 			"ts2phc s2 with offset exceeding threshold must report FREERUN")
 	})
 }
+
+func TestTs2phcDownPreservesGMComposite(t *testing.T) {
+	const configName = "ptp4l.148362.config"
+	const iface = "ens2f0"
+	manager := metrics.NewPTPEventManager("", initPubSubTypes(), MYNODE, &common.SCConfiguration{StorePath: "/tmp/store"})
+	manager.MockTest(true)
+	manager.AddPTPConfig(types.ConfigName(configName), logPtp4lConfig)
+
+	ptpStats := manager.GetStats(types.ConfigName(configName))
+	gmKey := types.IFace(stats.GMMainClockName)
+	ptpStats.CheckSource(gmKey, configName, "ts2phc")
+	ptpStats[gmKey].SetAlias("ens2fx")
+	ptpStats[gmKey].SetLastSyncState(ptp.LOCKED)
+	ptpStats.CheckSource(iface, configName, "ts2phc")
+	ptpStats[iface].SetLastSyncState(ptp.LOCKED)
+
+	metricLabels := map[string]string{"process": "ts2phc", "node": MYNODE, "iface": stats.GMMainClockName}
+	manager.ExtractMetrics("ts2phc[1780430740]:[ts2phc.148362.config] PTP_PROCESS_STATUS:0")
+
+	assert.False(t, metrics.SyncState.Delete(metricLabels), "DOWN created a ts2phc gauge for the GM stats key")
+	assert.Equal(t, ptp.LOCKED, ptpStats[gmKey].LastSyncState())
+	assert.Equal(t, "ens2fx", ptpStats[gmKey].Alias())
+	assert.Equal(t, ptp.FREERUN, ptpStats[iface].LastSyncState())
+}
