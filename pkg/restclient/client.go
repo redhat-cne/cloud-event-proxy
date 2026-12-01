@@ -138,8 +138,11 @@ func (r *Rest) Post(url *types.URI, data []byte) (int, error) {
 
 // PostWithReturn post with data and return data
 func (r *Rest) PostWithReturn(url *types.URI, data []byte) (int, []byte) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	return r.PostWithReturnContext(context.Background(), url, data)
+}
+
+// PostWithReturnContext posts data and returns the response using ctx.
+func (r *Rest) PostWithReturnContext(ctx context.Context, url *types.URI, data []byte) (int, []byte) {
 	request, err := http.NewRequestWithContext(ctx, "POST", url.String(), bytes.NewBuffer(data))
 	if err != nil {
 		log.Errorf("error creating post with return: %v", err)
@@ -223,8 +226,11 @@ func (r *Rest) Delete(url *types.URI) int {
 
 // Get  http request
 func (r *Rest) Get(url *types.URI) (int, []byte, error) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	return r.GetContext(context.Background(), url)
+}
+
+// GetContext performs a GET request using ctx.
+func (r *Rest) GetContext(ctx context.Context, url *types.URI) (int, []byte, error) {
 	request, err := http.NewRequestWithContext(ctx, "GET", url.String(), nil)
 	if err != nil {
 		return http.StatusBadRequest, nil, fmt.Errorf("error creating get request: %v", err)

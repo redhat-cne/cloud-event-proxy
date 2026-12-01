@@ -98,11 +98,19 @@ oc logs deployment/cloud-consumer-deployment -n cloud-events
   moving beyond this compatibility-oriented example.
 - Constrain callback destinations and network reachability for production.
 
+## Certificate renewal
+
+After cert-manager renews `publisher-client-certs`, rerun
+`make deploy-consumer SECURED=true CERT_MANAGER=true` to copy the renewed
+keypair into `openshift-ptp/ptp-event-publisher-client-tls`. Restart the
+publisher after the updated Secret is mounted so it loads the renewed keypair.
+
 ## Cleanup
 
 ```bash
 make undeploy-consumer
 ```
 
-Cleanup removes both plaintext and secured overlays plus the publisher-side
-client certificate and client-CA input created by the setup script.
+Cleanup removes the consumer overlays. Publisher credentials are shared with
+the operator and may be used by other consumers. Remove them separately only
+after confirming that no remaining deployment needs them.

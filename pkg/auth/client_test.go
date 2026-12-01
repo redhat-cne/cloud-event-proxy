@@ -30,8 +30,12 @@ import (
 func TestRejectInsecureRedirect(t *testing.T) {
 	httpsReq, _ := http.NewRequest("GET", "https://example.com/x", nil)
 	assert.NoError(t, rejectInsecureRedirect(httpsReq, nil))
-	assert.NoError(t, rejectInsecureRedirect(httpsReq, make([]*http.Request, 9)))
+	via := make([]*http.Request, 9)
+	via[0] = httpsReq
+	assert.NoError(t, rejectInsecureRedirect(httpsReq, via))
 	assert.Error(t, rejectInsecureRedirect(httpsReq, make([]*http.Request, 10)))
+	otherHost, _ := http.NewRequest("GET", "https://other.example/x", nil)
+	assert.Error(t, rejectInsecureRedirect(otherHost, via))
 
 	httpReq, _ := http.NewRequest("GET", "http://example.com/x", nil)
 	assert.Error(t, rejectInsecureRedirect(httpReq, nil))

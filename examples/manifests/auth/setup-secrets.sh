@@ -75,6 +75,33 @@ wait_for() {
 # 1. consumer client certificate (mTLS to the publisher)
 ########################################
 CLIENT_CA_PEM=""
+# apply_tls_secret preserves the immutable type of an existing Secret while
+# updating its tls.crt and tls.key data. Older deployments may already have an
+# Opaque placeholder; Secret volumes and crypto/tls use the data keys, not the
+# Kubernetes type. New Secrets use kubernetes.io/tls.
+apply_tls_secret() {
+    local name="$1" namespace="$2" cert_file="$3" key_file="$4"
+    local existing_type
+    existing_type="$(oc get secret "$name" -n "$namespace" -o jsonpath='{.type}' --ignore-not-found)"
+
+    case "$existing_type" in
+        ""|kubernetes.io/tls)
+            oc create secret tls "$name" \
+                --cert="$cert_file" --key="$key_file" \
+                --namespace="$namespace" --dry-run=client -o yaml | oc apply -f -
+            ;;
+        Opaque)
+            oc create secret generic "$name" \
+                --from-file=tls.crt="$cert_file" --from-file=tls.key="$key_file" \
+                --namespace="$namespace" --dry-run=client -o yaml | oc apply -f -
+            ;;
+        *)
+            echo "Error: refusing to replace unsupported Secret type '$existing_type' for $namespace/$name" >&2
+            return 1
+            ;;
+    esac
+}
+
 if [ "$CERT_MANAGER" = "true" ]; then
     echo "Bootstrapping a cert-manager CA issuer and client certificate..."
     cat <<EOF | oc apply -f -
@@ -146,9 +173,7 @@ else
     openssl x509 -req -in "$DIR_CERTS/client.csr" \
         -CA "$DIR_CERTS/client-ca.crt" -CAkey "$DIR_CERTS/client-ca.key" -CAcreateserial \
         -out "$DIR_CERTS/client.crt" -days 365 -extfile "$ext" >/dev/null 2>&1
-    oc create secret tls consumer-client-certs \
-        --cert="$DIR_CERTS/client.crt" --key="$DIR_CERTS/client.key" \
-        --namespace="$NAMESPACE" --dry-run=client -o yaml | oc apply -f -
+    apply_tls_secret consumer-client-certs "$NAMESPACE" "$DIR_CERTS/client.crt" "$DIR_CERTS/client.key"
     CLIENT_CA_PEM="$(cat "$DIR_CERTS/client-ca.crt")"
     echo "✓ consumer-client-certs secret created (openssl)"
 
@@ -173,14 +198,11 @@ if oc get namespace "$PUBLISHER_NAMESPACE" >/dev/null 2>&1; then
     if [ "$CERT_MANAGER" = "true" ]; then
         PUBLISHER_CLIENT_CERT="$(oc get secret publisher-client-certs -n "$NAMESPACE" -o jsonpath='{.data.tls\.crt}' | base64 -d)"
         PUBLISHER_CLIENT_KEY="$(oc get secret publisher-client-certs -n "$NAMESPACE" -o jsonpath='{.data.tls\.key}' | base64 -d)"
-        oc create secret tls "$PUBLISHER_CLIENT_SECRET" \
-            --cert=<(printf '%s' "$PUBLISHER_CLIENT_CERT") \
-            --key=<(printf '%s' "$PUBLISHER_CLIENT_KEY") \
-            --namespace="$PUBLISHER_NAMESPACE" --dry-run=client -o yaml | oc apply -f -
+        apply_tls_secret "$PUBLISHER_CLIENT_SECRET" "$PUBLISHER_NAMESPACE" \
+            <(printf '%s' "$PUBLISHER_CLIENT_CERT") <(printf '%s' "$PUBLISHER_CLIENT_KEY")
     else
-        oc create secret tls "$PUBLISHER_CLIENT_SECRET" \
-            --cert="$DIR_CERTS/publisher-client.crt" --key="$DIR_CERTS/publisher-client.key" \
-            --namespace="$PUBLISHER_NAMESPACE" --dry-run=client -o yaml | oc apply -f -
+        apply_tls_secret "$PUBLISHER_CLIENT_SECRET" "$PUBLISHER_NAMESPACE" \
+            "$DIR_CERTS/publisher-client.crt" "$DIR_CERTS/publisher-client.key"
     fi
     echo "✓ $PUBLISHER_CLIENT_SECRET published for authenticated push callbacks"
 else
@@ -222,6 +244,7 @@ data:
     {
       "enableMTLS": true,
       "useServiceCA": true,
+      "tlsServerName": "ptp-event-publisher-server.$PUBLISHER_NAMESPACE.svc.cluster.local",
       "clientCertPath": "/etc/cloud-event-consumer/client-certs/tls.crt",
       "clientKeyPath": "/etc/cloud-event-consumer/client-certs/tls.key",
       "serverCertPath": "/etc/cloud-event-consumer/server-certs/tls.crt",

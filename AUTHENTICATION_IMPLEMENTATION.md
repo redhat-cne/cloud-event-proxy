@@ -90,7 +90,7 @@ The authentication system supports multiple configuration options:
   "serverKeyPath": "/etc/cloud-event-consumer/server-certs/tls.key",
   "caCertPath": "/etc/cloud-event-consumer/ca-bundle/service-ca.crt",
   "enableOAuth": true,
-  "requiredAudiences": ["ptp-event-publisher"],
+  "requiredAudiences": ["https://kubernetes.default.svc"],
   "serviceAccountName": "consumer-sa",
   "serviceAccountToken": "/var/run/secrets/kubernetes.io/serviceaccount/token"
 }
@@ -242,8 +242,8 @@ Authentication*) and wired by ptp-operator on the publisher side:
   **clientAuth** keypair is supplied out-of-band via the optional
   `ptp-event-publisher-client-tls` secret (ptp-operator mounts it at
   `/etc/cloud-event-proxy/client-certs`, referenced by `clientCertPath`/
-  `clientKeyPath` in `ptp-event-publisher-auth`). When the secret is absent the
-  push falls back to bearer-token auth only.
+  `clientKeyPath` in `ptp-event-publisher-auth`). Missing callback credentials
+  block outbound mTLS callbacks until the keypair is provisioned and the proxy restarts.
 - **Consumer server CA trust:** the publisher verifies the consumer's callback
   serving certificate using its `caCertPath` bundle (dual-purpose: ClientCAs for
   inbound + RootCAs for outbound). If the consumer's serving cert is signed by a

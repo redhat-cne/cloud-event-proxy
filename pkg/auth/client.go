@@ -38,6 +38,9 @@ func rejectInsecureRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return fmt.Errorf("stopped after 10 redirects")
 	}
+	if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+		return fmt.Errorf("refusing cross-host authenticated redirect")
+	}
 	if req.URL.Scheme != "https" {
 		return fmt.Errorf("refusing to follow redirect to non-HTTPS URL %q", req.URL.Redacted())
 	}
@@ -68,8 +71,7 @@ func NewAuthenticatedClient(authConfig *AuthConfig) (*AuthenticatedClient, error
 		Timeout: 30 * time.Second,
 	}
 
-	// Configure TLS for mTLS if enabled
-	if authConfig.EnableMTLS {
+	if authConfig.hasTLSConfig() {
 		tlsConfig, err := authConfig.CreateTLSConfig()
 		if err != nil {
 			return nil, fmt.Errorf("failed to create TLS configuration: %v", err)
@@ -78,15 +80,17 @@ func NewAuthenticatedClient(authConfig *AuthConfig) (*AuthenticatedClient, error
 		client.Transport = &http.Transport{
 			TLSClientConfig: tlsConfig,
 		}
-		log.Info("Configured HTTP client with mTLS")
+		log.Info("Configured HTTP client TLS settings")
 	}
 
 	// When OAuth is enabled, block redirects that would downgrade a
 	// token-bearing request to cleartext. Also verify the token is readable up
 	// front so misconfiguration fails fast; the token itself is (re)read on
 	// every request in Do to tolerate ServiceAccount token rotation.
-	if authConfig.EnableOAuth {
+	if authConfig.EnableOAuth || authConfig.EnableMTLS || authConfig.TLSServerName != "" {
 		client.CheckRedirect = rejectInsecureRedirect
+	}
+	if authConfig.EnableOAuth {
 		if _, err := authConfig.GetOAuthToken(); err != nil {
 			return nil, fmt.Errorf("failed to get OAuth token: %v", err)
 		}

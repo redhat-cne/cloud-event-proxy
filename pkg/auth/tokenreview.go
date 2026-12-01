@@ -159,7 +159,9 @@ func (v *TokenReviewValidator) ValidateToken(ctx context.Context, token string, 
 		},
 	}
 
-	result, err := v.reviewer.Create(ctx, tr, metav1.CreateOptions{})
+	reviewCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	result, err := v.reviewer.Create(reviewCtx, tr, metav1.CreateOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("TokenReview request failed: %w", err)
 	}

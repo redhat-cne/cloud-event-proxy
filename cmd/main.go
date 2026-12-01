@@ -89,21 +89,17 @@ var (
 	// O-RAN CR-0003 clause 3.2. It stays nil when no push credentials are
 	// configured, in which case only plaintext http:// (same-pod loopback)
 	// callbacks are pushed to.
-	authenticatedPushClient *restclient.Rest
+	authenticatedPushClient   *restclient.Rest
+	pushAuthenticationEnabled bool
 
 	// Git commit of current build set at build time
 	GitCommit = "Undefined"
 )
 
 // pushClientFor selects the REST client used to push an event to a subscriber
-// callback. An https:// EndpointURI (a remote consumer, per CR-0003) requires
-// the authenticated client so the push carries a client certificate and/or
-// bearer token over TLS; a plaintext http:// EndpointURI (same-pod loopback)
-// uses the plain client. If a subscriber registers https:// but no push
-// credentials were configured, nil is returned so the caller fails closed and
-// skips delivery rather than pushing the event unauthenticated (CWE-287).
+// callback. Secured HTTPS delivery requires the authenticated client.
 func pushClientFor(endPointURI *types.URI) *restclient.Rest {
-	if endPointURI != nil && endPointURI.Scheme == "https" {
+	if pushAuthenticationEnabled && endPointURI != nil && endPointURI.Scheme == "https" {
 		// Remote consumer: only push over the authenticated client. When it is
 		// unavailable, return nil so the caller skips this (unauthenticated)
 		// delivery.
@@ -188,7 +184,8 @@ func main() {
 		if perr != nil {
 			log.Fatalf("Failed to load push authentication configuration from %s: %v", authConfigPath, perr)
 		}
-		if pushAuthConfig.IsAuthenticationEnabled() {
+		pushAuthenticationEnabled = pushAuthConfig.IsAuthenticationEnabled()
+		if pushAuthenticationEnabled {
 			if authenticatedPushClient, err = restclient.NewAuthenticated(pushAuthConfig); err != nil {
 				// Do not crash: a deployment may secure only its inbound API and
 				// still push to a same-pod loopback consumer over http. Warn so

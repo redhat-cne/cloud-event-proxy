@@ -24,12 +24,43 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 )
 
 // schemeHTTPS is the URL scheme for TLS-protected endpoints.
 const schemeHTTPS = "https"
+
+type mutualTLSTransport struct {
+	*http.Transport
+	leaf *x509.Certificate
+}
+
+func (t *mutualTLSTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme == schemeHTTPS && usableClientCertificate(t.leaf, time.Now()) {
+		return t.Transport.RoundTrip(req)
+	}
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
+	return nil, fmt.Errorf("outbound mTLS requires HTTPS and a usable client certificate")
+}
+
+func usableClientCertificate(leaf *x509.Certificate, now time.Time) bool {
+	if leaf == nil || now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
+		return false
+	}
+	if len(leaf.ExtKeyUsage) == 0 && len(leaf.UnknownExtKeyUsage) == 0 {
+		return true
+	}
+	for _, usage := range leaf.ExtKeyUsage {
+		if usage == x509.ExtKeyUsageClientAuth || usage == x509.ExtKeyUsageAny {
+			return true
+		}
+	}
+	return false
+}
 
 // initMTLSCACertPool initializes the CA certificate pool for mTLS
 func (s *Server) initMTLSCACertPool() error {
@@ -289,6 +320,25 @@ func (c *AuthConfig) ApplyTLSProfile(cfg *tls.Config) {
 	if cs := cipherSuitesFromNames(c.TLSCipherSuites); len(cs) > 0 {
 		cfg.CipherSuites = cs
 	}
+	if len(c.TLSGroups) > 0 {
+		groups := map[string]tls.CurveID{
+			"X25519": tls.X25519, "X25519MLKEM768": tls.X25519MLKEM768,
+			"secp256r1": tls.CurveP256, "secp384r1": tls.CurveP384, "secp521r1": tls.CurveP521,
+		}
+		// An unsupported-only profile must fail negotiation instead of
+		// silently enabling Go's default groups.
+		cfg.CurvePreferences = make([]tls.CurveID, 0, len(c.TLSGroups))
+		for _, name := range c.TLSGroups {
+			if group, ok := groups[name]; ok {
+				cfg.CurvePreferences = append(cfg.CurvePreferences, group)
+			} else {
+				log.Warnf("unsupported TLS group %q", name)
+			}
+		}
+		if len(cfg.CurvePreferences) == 0 {
+			cfg.CurvePreferences = []tls.CurveID{0}
+		}
+	}
 }
 
 // combinedAuthMiddleware enforces mTLS and/or OAuth on protected endpoints.
@@ -327,12 +377,13 @@ func (s *Server) combinedAuthMiddleware(next http.Handler) http.Handler {
 				http.Error(w, "Authorization header required", http.StatusUnauthorized)
 				return
 			}
-			if !strings.HasPrefix(authHeader, "Bearer ") {
+			scheme, token, _ := strings.Cut(authHeader, " ")
+			token = strings.TrimSpace(token)
+			if !strings.EqualFold(scheme, "Bearer") || token == "" {
 				log.Warnf("invalid Authorization header format for %s", r.URL.Path)
 				http.Error(w, "Bearer token required", http.StatusUnauthorized)
 				return
 			}
-			token := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
 
 			// Fail closed: OAuth is enabled but no validator was installed.
 			if s.tokenValidator == nil {

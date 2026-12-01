@@ -369,3 +369,12 @@ When contributing to the authentication features:
 ## License
 
 This code is licensed under the Apache License 2.0. See the LICENSE file for details.
+## Subscription lifecycle
+
+The example subscribes at startup and retries failed registrations every 30
+seconds. On HTTP 409 it logs the conflict, lists current subscriptions, and
+stops retrying that resource. Existing subscriptions stay in place when the
+consumer exits.
+
+Pass `--subscribe=false` to run only the callback listener without creating
+subscriptions or polling CurrentState.

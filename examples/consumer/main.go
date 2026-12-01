@@ -15,6 +15,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -23,11 +24,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"strings"
-	"sync"
+	"syscall"
 	"time"
-
-	"github.com/google/uuid"
 
 	ce "github.com/cloudevents/sdk-go/v2/event"
 	"github.com/redhat-cne/cloud-event-proxy/pkg/auth"
@@ -52,11 +52,8 @@ const (
 	// HW Consumer
 	HW ConsumerTypeEnum = "HW"
 	// MOCK consumer
-	MOCK ConsumerTypeEnum = "MOCK"
-	// HealthCheckInterval interval in seconds to ping publisher API health status
-	HealthCheckInterval = 30
-	// HealthCheckRetryInterval for each ping to publisher API health status, retry at this interval in seconds
-	HealthCheckRetryInterval = 2
+	MOCK                      ConsumerTypeEnum = "MOCK"
+	subscriptionRetryInterval                  = 30 * time.Second
 	// eventPullInterval interval in seconds for pulling events
 	eventPullInterval = 60
 	defaultAPIAddr    = "localhost:8089"
@@ -72,9 +69,7 @@ var (
 	mockResourceKey    = "mock"
 	httpEventPublisher string
 	authConfigPath     string
-	// map to track if subscriptions were created successfully for each publisher service
-	subscribed = make(map[string]bool)
-	subs       []*pubsub.PubSub
+	subs               []*pubsub.PubSub
 	// Git commit of current build set at build time
 	GitCommit = "Undefined"
 	// Global authenticated REST client
@@ -95,6 +90,7 @@ func main() {
 	flag.StringVar(&apiVersion, "api-version", "", "Obsolete. The version of event REST API is set to 2.0.")
 	flag.StringVar(&httpEventPublisher, "http-event-publishers", "", "Comma separated address of the publishers available.")
 	flag.StringVar(&authConfigPath, "auth-config", "", "Path to authentication configuration file (JSON format).")
+	subscribe := flag.Bool("subscribe", true, "Automatically create and retry subscriptions")
 	flag.Parse()
 
 	if apiAddr != "" {
@@ -135,47 +131,50 @@ func main() {
 	log.Infof("updated apiAddr=%s, apiPath=%s", apiAddr, apiPath)
 
 	subscribeTo := initSubscribers(consumerType)
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go server() // spin local api
-	time.Sleep(5 * time.Second)
-
-	for _, resource := range subscribeTo {
-		subs = append(subs, &pubsub.PubSub{
-			ID:       getUUID(fmt.Sprintf(resourcePrefix, nodeName, resource)).String(),
-			Resource: fmt.Sprintf(resourcePrefix, nodeName, resource),
-		})
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	listener, err := net.Listen("tcp", extractPort(localAPIAddr))
+	if err != nil {
+		log.Fatalf("failed to listen for event callbacks: %v", err)
 	}
+	defer listener.Close()
+	go server(listener)
+	for _, resource := range subscribeTo {
+		subs = append(subs, &pubsub.PubSub{Resource: fmt.Sprintf(resourcePrefix, nodeName, resource)})
+	}
+	runEventLoop(ctx, *subscribe, enableEventPull)
+}
 
-	updateHTTPPublishers(nodeIP, nodeName, httpEventPublisher)
-	subscribeToEvents()
-
-	// ping publisher API health status
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for range time.Tick(HealthCheckInterval * time.Second) {
-			subscribeToEvents()
+func runEventLoop(ctx context.Context, subscribe, enableEventPull bool) {
+	if !subscribe {
+		<-ctx.Done()
+		return
+	}
+	conflicts := make(map[string]bool)
+	for !subscribeToEvents(ctx, conflicts) {
+		timer := time.NewTimer(subscriptionRetryInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
 		}
-	}()
-
-	// if enabled, pull events periodically
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		if enableEventPull {
-			time.Sleep(5 * time.Second)
-			pullEvents()
-			for range time.Tick(eventPullInterval * time.Second) {
-				pullEvents()
-			}
+	}
+	if !enableEventPull {
+		<-ctx.Done()
+		return
+	}
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			pullEvents(ctx)
+			timer.Reset(eventPullInterval * time.Second)
 		}
-	}()
-
-	log.Info("waiting for events")
-	wg.Wait()
-	deleteAllSubscriptions()
-	time.Sleep(3 * time.Second)
+	}
 }
 
 // initializeAuthentication initializes the authentication configuration and client
@@ -296,92 +295,48 @@ func getScheme() string {
 	return "http"
 }
 
-func deleteAllSubscriptions() {
-	deleteURL := &types.URI{URL: url.URL{Scheme: getScheme(),
-		Host: apiAddr,
-		Path: apiPath + "subscriptions"}}
-	authenticatedClient.Delete(deleteURL)
-	for p := range subscribed {
-		subscribed[p] = false
-	}
+func subscriptionsURL() *types.URI {
+	return &types.URI{URL: url.URL{Scheme: getScheme(), Host: apiAddr, Path: apiPath + "subscriptions"}}
 }
 
-// checkSubscriptions gets all subscriptions
-// and returns true if there are any subscriptions
-func checkSubscriptions() bool {
-	url := &types.URI{URL: url.URL{Scheme: getScheme(),
-		Host: apiAddr,
-		Path: apiPath + "subscriptions"}}
-
-	var subs = []pubsub.PubSub{}
-	var subB []byte
-	status, subB, err := authenticatedClient.Get(url)
-	if status != http.StatusOK {
-		log.Errorf("failed to list subscriptions, status %d", status)
-		if err != nil {
-			log.Error(err)
+func subscribeToEvents(ctx context.Context, conflicts map[string]bool) bool {
+	allSubscribed := true
+	for _, sub := range subs {
+		if ctx.Err() != nil {
+			return false
 		}
-		return false
-	}
-	if err = json.Unmarshal(subB, &subs); err != nil {
-		log.Errorf("failed to unmarshal subscriptions, %v", err)
-		return false
-	}
-	return len(subs) > 0
-}
-
-func subscribeToEvents() {
-RETRY:
-	for p, subOK := range subscribed {
-		healthOK := publisherHealthCheck(p)
-		if subOK {
-			if !healthOK {
-				deleteAllSubscriptions()
-				log.Info("delete all subscriptions due to publisher health failure")
-				goto RETRY
-			}
-			if !checkSubscriptions() {
-				// re-subscribe in case of non-recoverable error at server side, for example
-				// lost of persist data in configmap
-				log.Infof("subscription not found for %s, resubscribe", p)
-				subscribed[p] = false
-				goto RETRY
-			}
+		if sub.ID != "" || conflicts[sub.Resource] {
 			continue
 		}
-		if !healthOK {
-			continue
-		}
-		allSubscribed := true
-		for _, s := range subs {
-			su, status, e := createSubscription(s.Resource)
-			if status == http.StatusConflict {
-				// if subscription for the resource already exist, current O-RAN REST API
-				// does not return subscription info. In order to find out which subscription
-				// has this resource we have to retrieve all subscriptions and search against
-				// the resource to find out the subscription ID.
-				// Delete all subscriptions and resubscribe to keep the example code simple.
-				log.Warnf("%s", e)
-				log.Infof("Delete and resubscribe")
-				deleteAllSubscriptions()
-				goto RETRY
-			} else if e != nil {
-				log.Errorf("failed to create subscription: %v", e)
-				allSubscribed = false
+		created, status, err := createSubscription(ctx, sub.Resource)
+		if status == http.StatusConflict {
+			conflicts[sub.Resource] = true
+			log.Infof("Subscription already exists for %s", sub.Resource)
+			status, body, err := authenticatedClient.GetContext(ctx, subscriptionsURL())
+			if err != nil || status != http.StatusOK {
+				log.Warnf("Could not list current subscriptions: HTTP %d (error: %v)", status, err)
 			} else {
-				log.Infof("created subscription: %s", su.String())
-				s.URILocation = su.URILocation
-				s.ID = su.ID
+				log.Infof("Current subscriptions: %s", body)
 			}
+			continue
 		}
-		if allSubscribed {
-			log.Info("all subscriptions created successfully")
-			subscribed[p] = true
+		if err != nil {
+			log.Errorf("failed to create subscription: %v", err)
+			allSubscribed = false
+			continue
 		}
+		if created.ID == "" {
+			log.Errorf("publisher returned no subscription ID for %s", sub.Resource)
+			allSubscribed = false
+			continue
+		}
+		sub.ID = created.ID
+		log.Infof("created subscription: %s", created.String())
 	}
+	return allSubscribed
 }
 
-func createSubscription(resourceAddress string) (sub pubsub.PubSub, status int, err error) {
+func createSubscription(ctx context.Context, resourceAddress string) (sub pubsub.PubSub, status int, err error) {
 	subURL := &types.URI{URL: url.URL{Scheme: getScheme(),
 		Host: apiAddr,
 		Path: apiPath + "subscriptions"}}
@@ -399,7 +354,7 @@ func createSubscription(resourceAddress string) (sub pubsub.PubSub, status int, 
 	var subB []byte
 
 	if subB, err = json.Marshal(&sub); err == nil {
-		status, subB = authenticatedClient.PostWithReturn(subURL, subB)
+		status, subB = authenticatedClient.PostWithReturnContext(ctx, subURL, subB)
 		if status == http.StatusCreated {
 			err = json.Unmarshal(subB, &sub)
 		} else {
@@ -415,12 +370,12 @@ func createSubscription(resourceAddress string) (sub pubsub.PubSub, status int, 
 }
 
 // getCurrentState get event state for the resource
-func getCurrentState(resource string) error {
+func getCurrentState(ctx context.Context, resource string) error {
 	//create publisher
 	url := &types.URI{URL: url.URL{Scheme: getScheme(),
 		Host: apiAddr,
 		Path: fmt.Sprintf("%s%s", apiPath, fmt.Sprintf("%s/CurrentState", resource[1:]))}}
-	status, cloudEvent, err := authenticatedClient.Get(url)
+	status, cloudEvent, err := authenticatedClient.GetContext(ctx, url)
 	if status != http.StatusOK {
 		if err != nil {
 			log.Error(err)
@@ -433,7 +388,7 @@ func getCurrentState(resource string) error {
 }
 
 // Consumer webserver
-func server() {
+func server(listener net.Listener) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/event", getEvent)
 	mux.HandleFunc("/ack/event", ackEvent)
@@ -460,14 +415,14 @@ func server() {
 		server.TLSConfig = tlsConfig
 		log.Infof("Starting local API (HTTPS, mTLS) listening to %s", port)
 		// Certs are supplied via server.TLSConfig.Certificates.
-		if err = server.ListenAndServeTLS("", ""); err != nil {
+		if err = server.ServeTLS(listener, "", ""); err != nil {
 			log.Errorf("error creating event server %s", err)
 		}
 		return
 	}
 
 	log.Infof("Starting local API listening to %s", port)
-	if err := server.ListenAndServe(); err != nil {
+	if err := server.Serve(listener); err != nil {
 		log.Errorf("error creating event server %s", err)
 	}
 }
@@ -543,58 +498,14 @@ func initSubscribers(cType ConsumerTypeEnum) map[string]string {
 	return subscribeTo
 }
 
-func getUUID(s string) uuid.UUID {
-	var namespace = uuid.NameSpaceURL
-	var url = []byte(s)
-	return uuid.NewMD5(namespace, url)
-}
-
-func pullEvents() {
-	for _, subOK := range subscribed {
-		if !subOK {
-			log.Info("skipping getCurrentState() since publisher not available")
+func pullEvents(ctx context.Context) {
+	for _, s := range subs {
+		if ctx.Err() != nil {
 			return
 		}
-	}
-	for _, s := range subs {
-		if err := getCurrentState(s.Resource); err != nil {
+		if err := getCurrentState(ctx, s.Resource); err != nil {
 			log.Error(err)
 		}
-	}
-}
-
-func publisherHealthCheck(apiAddr string) bool {
-	healthURL := &types.URI{URL: url.URL{Scheme: getScheme(),
-		Host: apiAddr,
-		Path: apiPath + "health"}}
-
-	// Use authenticated client for health checks when authentication is enabled
-	for i := 0; i <= 5; i++ {
-		log.Infof("health check %s", healthURL.String())
-		status, _, err := authenticatedClient.Get(healthURL)
-		if err != nil {
-			log.Warnf("try %d, return health check of the rest service for error %v", i, err)
-			time.Sleep(HealthCheckRetryInterval * time.Second)
-			continue
-		}
-		if status == http.StatusOK {
-			log.Info("rest service returned healthy status")
-			return true
-		}
-		log.Warnf("try %d, health check returned status %d", i, status)
-		time.Sleep(HealthCheckRetryInterval * time.Second)
-	}
-	return false
-}
-
-func updateHTTPPublishers(nodeIP, nodeName string, addr ...string) {
-	for _, s := range addr {
-		if s == "" {
-			continue
-		}
-		publisherServiceName := common.SanitizeTransportHost(s, nodeIP, nodeName)
-		subscribed[publisherServiceName] = false
-		log.Infof("publisher endpoint updated from %s to %s", s, publisherServiceName)
 	}
 }
 

@@ -7,7 +7,7 @@ This document provides information about certificate setup for the cloud event c
 If you're running on OpenShift with Service CA operator (recommended), the certificates are automatically set up when you run:
 
 ```bash
-make deploy-consumer
+make deploy-consumer SECURED=true
 ```
 
 The deployment will:
@@ -85,7 +85,7 @@ openssl x509 -req -in client.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out c
 ```bash
 # Create server CA bundle secret
 kubectl create secret generic server-ca-bundle \
-  --from-file=ca.crt=ca.crt \
+  --from-file=service-ca.crt=ca.crt \
   --namespace=cloud-events
 ```
 
@@ -121,7 +121,7 @@ When certificates expire, you'll need to:
 ```bash
 # Update secrets with new certificates
 kubectl create secret generic server-ca-bundle \
-  --from-file=ca.crt=new-ca.crt \
+  --from-file=service-ca.crt=new-ca.crt \
   --namespace=cloud-events \
   --dry-run=client -o yaml | kubectl apply -f -
 

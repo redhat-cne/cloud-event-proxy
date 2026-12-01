@@ -49,8 +49,10 @@ import (
 	pubsubv1 "github.com/redhat-cne/sdk-go/v1/pubsub"
 	subscriberApi "github.com/redhat-cne/sdk-go/v1/subscriber"
 
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"io"
 	"net"
 	"net/http"
@@ -108,9 +110,8 @@ type AuthConfig struct {
 	// it acts as an mTLS *client* for outbound pushes (the initial-notification
 	// and publisher-endpoint-validation POSTs). A dedicated clientAuth keypair is
 	// required because the server's own serving certificate is serverAuth-only
-	// and a crypto/tls server rejects it as a client cert. When empty the push
-	// client presents no certificate (prior behavior), which an mTLS-enforcing
-	// callback rejects with "client certificate required".
+	// and a crypto/tls server rejects it as a client cert. Missing or unusable
+	// callback credentials block outbound requests while inbound TLS stays available.
 	ClientCertPath string `json:"clientCertPath"`
 	ClientKeyPath  string `json:"clientKeyPath"`
 	UseServiceCA   bool   `json:"useServiceCA"` // Use OpenShift Service CA (recommended for all cluster sizes)
@@ -128,6 +129,7 @@ type AuthConfig struct {
 	// propagated by the operator. Nothing is hardcoded in this library.
 	TLSMinVersion   string   `json:"tlsMinVersion"`   // e.g. "VersionTLS12", "VersionTLS13"
 	TLSCipherSuites []string `json:"tlsCipherSuites"` // IANA cipher suite names
+	TLSGroups       []string `json:"tlsGroups"`       // OpenShift TLS group names
 }
 
 // LoadAuthConfig loads authentication configuration from a JSON file
@@ -368,26 +370,27 @@ func InitServer(port int, apiHost, apiPath, storePath string,
 			// configured. An mTLS-enforcing callback requires the pusher to
 			// authenticate with a clientAuth cert; the server's own serving cert
 			// is serverAuth-only and cannot be reused, so a dedicated keypair is
-			// supplied via ClientCertPath/ClientKeyPath. On load failure we log
-			// and proceed without a cert so the callback's own 401 surfaces the
-			// problem rather than crashing the server at startup.
+			// supplied via ClientCertPath/ClientKeyPath. Without a usable
+			// keypair, the outbound transport blocks callbacks locally.
+			var clientLeaf *x509.Certificate
 			if authConfig.ClientCertPath != "" && authConfig.ClientKeyPath != "" {
 				clientCert, err := tls.LoadX509KeyPair(authConfig.ClientCertPath, authConfig.ClientKeyPath)
 				if err != nil {
-					log.Errorf("InitServer: failed to load push client certificate from %s / %s: %v; outbound mTLS pushes will present no client cert",
+					log.Errorf("InitServer: failed to load push client certificate from %s / %s: %v; outbound mTLS pushes are blocked",
 						authConfig.ClientCertPath, authConfig.ClientKeyPath, err)
 				} else {
 					tlsClientConfig.Certificates = []tls.Certificate{clientCert}
+					clientLeaf = clientCert.Leaf
 					log.Info("InitServer: loaded client certificate for outbound mTLS pushes")
 				}
 			}
 			// ApplyTLSProfile may raise MinVersion to the cluster-configured floor.
 			authConfig.ApplyTLSProfile(tlsClientConfig)
-			pushTransport = &http.Transport{
+			pushTransport = &mutualTLSTransport{leaf: clientLeaf, Transport: &http.Transport{
 				MaxIdleConnsPerHost: 20,
 				TLSClientConfig:     tlsClientConfig,
 				DialContext:         safeDial,
-			}
+			}}
 			log.Info("InitServer: configured HTTPClient with CA verification for mTLS endpoint validation")
 		} else {
 			// Non-mTLS configuration (OAuth-only or no auth): default transport.
@@ -435,18 +438,32 @@ func (s *Server) EndPointHealthChk() (err error) {
 		var response *http.Response
 		var errResp error
 
-		if s.authConfig != nil && s.authConfig.EnableMTLS {
-			// Use HTTPS client without client certificate for health checks
+		if s.authConfig != nil && (s.authConfig.EnableMTLS || s.authConfig.EnableOAuth) {
+			certPEM, readErr := os.ReadFile(s.authConfig.ServerCertPath)
+			if readErr != nil {
+				return readErr
+			}
+			block, _ := pem.Decode(certPEM)
+			if block == nil || block.Type != "CERTIFICATE" {
+				return fmt.Errorf("invalid health check serving certificate")
+			}
 			client := &http.Client{
+				Timeout:       10 * time.Second,
+				CheckRedirect: noRedirectPolicy,
 				Transport: &http.Transport{
 					TLSClientConfig: &tls.Config{
-						RootCAs:            s.caCertPool,
-						InsecureSkipVerify: true, // nolint:gosec // Required for localhost health checks with self-signed certs
-						// No client certificate provided - this is allowed for /health
+						InsecureSkipVerify: true, //nolint:gosec // VerifyConnection pins the configured serving leaf.
+						VerifyConnection: func(state tls.ConnectionState) error {
+							if len(state.PeerCertificates) == 0 || !bytes.Equal(state.PeerCertificates[0].Raw, block.Bytes) {
+								return fmt.Errorf("unexpected serving certificate on local health endpoint")
+							}
+							return nil
+						},
 					},
 				},
 			}
 			response, errResp = client.Get(healthURL)
+			client.CloseIdleConnections()
 		} else {
 			// Use regular HTTP client
 			response, errResp = http.Get(healthURL)

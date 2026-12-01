@@ -78,3 +78,6 @@ require (
 replace k8s.io/kube-openapi => k8s.io/kube-openapi v0.0.0-20220328201542-3ee0da9b0b42 // indirect
 
 replace golang.org/x/net => github.com/openshift-sustaining/net v0.43.0-sec.4
+
+// Use the reviewed CEPv1 REST API changes pending upstream merge.
+replace github.com/redhat-cne/rest-api => github.com/jzding/rest-api v0.0.0-20261201000935-cbbbebedffc8

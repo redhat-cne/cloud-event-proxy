@@ -31,6 +31,7 @@ type ClientAuthConfig struct {
 	// Client-specific certificate paths (different from server paths in base AuthConfig)
 	ClientCertPath string `json:"clientCertPath"`
 	ClientKeyPath  string `json:"clientKeyPath"`
+	TLSServerName  string `json:"tlsServerName"`
 }
 
 // AuthConfig is an alias for ClientAuthConfig for backward compatibility
@@ -108,33 +109,29 @@ func (c *ClientAuthConfig) Validate() error {
 	return nil
 }
 
-// CreateTLSConfig creates a TLS configuration for mTLS
+// CreateTLSConfig configures server trust and, when enabled, the mTLS identity.
 func (c *ClientAuthConfig) CreateTLSConfig() (*tls.Config, error) {
-	if !c.EnableMTLS {
+	if !c.hasTLSConfig() {
 		return nil, nil
 	}
-
-	// Load client certificate
-	cert, err := tls.LoadX509KeyPair(c.ClientCertPath, c.ClientKeyPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load client certificate: %v", err)
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: c.TLSServerName}
+	if c.EnableMTLS {
+		cert, err := tls.LoadX509KeyPair(c.ClientCertPath, c.ClientKeyPath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load client certificate: %w", err)
+		}
+		tlsConfig.Certificates = []tls.Certificate{cert}
 	}
 
-	// Load CA certificate
-	caCert, err := os.ReadFile(c.CACertPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read CA certificate: %v", err)
-	}
-
-	caCertPool := x509.NewCertPool()
-	if !caCertPool.AppendCertsFromPEM(caCert) {
-		return nil, fmt.Errorf("failed to parse CA certificate")
-	}
-
-	tlsConfig := &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		RootCAs:      caCertPool,
-		MinVersion:   tls.VersionTLS12,
+	if c.CACertPath != "" {
+		caCert, err := os.ReadFile(c.CACertPath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read CA certificate: %w", err)
+		}
+		tlsConfig.RootCAs = x509.NewCertPool()
+		if !tlsConfig.RootCAs.AppendCertsFromPEM(caCert) {
+			return nil, fmt.Errorf("failed to parse CA certificate")
+		}
 	}
 	// Apply the centrally-managed TLS profile (min version + cipher suites)
 	// sourced from the cluster TLSSecurityProfile. It may raise MinVersion above
@@ -144,8 +141,13 @@ func (c *ClientAuthConfig) CreateTLSConfig() (*tls.Config, error) {
 	// fast-path and never reach this path.
 	c.ApplyTLSProfile(tlsConfig)
 
-	log.Info("Created TLS configuration for mTLS")
+	log.Info("Created TLS client configuration")
 	return tlsConfig, nil
+}
+
+func (c *ClientAuthConfig) hasTLSConfig() bool {
+	return c.EnableMTLS || c.CACertPath != "" || c.TLSServerName != "" ||
+		c.TLSMinVersion != "" || len(c.TLSCipherSuites) > 0 || len(c.TLSGroups) > 0
 }
 
 // CreateServerTLSConfig builds a TLS configuration for an inbound server, such
