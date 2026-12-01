@@ -322,9 +322,10 @@ func (c *AuthConfig) ApplyTLSProfile(cfg *tls.Config) {
 	}
 	if len(c.TLSGroups) > 0 {
 		groups := map[string]tls.CurveID{
-			"X25519": tls.X25519, "X25519MLKEM768": tls.X25519MLKEM768,
+			"X25519":    tls.X25519,
 			"secp256r1": tls.CurveP256, "secp384r1": tls.CurveP384, "secp521r1": tls.CurveP521,
 		}
+		addHybridTLSGroup(groups)
 		// An unsupported-only profile must fail negotiation instead of
 		// silently enabling Go's default groups.
 		cfg.CurvePreferences = make([]tls.CurveID, 0, len(c.TLSGroups))

@@ -312,9 +312,9 @@ func subscribeToEvents(ctx context.Context, conflicts map[string]bool) bool {
 		if status == http.StatusConflict {
 			conflicts[sub.Resource] = true
 			log.Infof("Subscription already exists for %s", sub.Resource)
-			status, body, err := authenticatedClient.GetContext(ctx, subscriptionsURL())
-			if err != nil || status != http.StatusOK {
-				log.Warnf("Could not list current subscriptions: HTTP %d (error: %v)", status, err)
+			listStatus, body, listErr := authenticatedClient.GetContext(ctx, subscriptionsURL())
+			if listErr != nil || listStatus != http.StatusOK {
+				log.Warnf("Could not list current subscriptions: HTTP %d (error: %v)", listStatus, listErr)
 			} else {
 				log.Infof("Current subscriptions: %s", body)
 			}
