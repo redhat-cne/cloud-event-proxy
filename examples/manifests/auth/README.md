@@ -14,6 +14,7 @@ directly.
 {
   "enableMTLS": true,
   "useServiceCA": true,
+  "tlsServerName": "ptp-event-publisher-server.openshift-ptp.svc.cluster.local",
   "clientCertPath": "/etc/cloud-event-consumer/client-certs/tls.crt",
   "clientKeyPath": "/etc/cloud-event-consumer/client-certs/tls.key",
   "serverCertPath": "/etc/cloud-event-consumer/server-certs/tls.crt",
@@ -79,8 +80,7 @@ oc logs deployment/cloud-consumer-deployment -n cloud-events
 ## Troubleshooting
 
 - A TLS hostname error usually means the client is using a node-specific
-  service name that is not present in the serving certificate. Use the
-  certificate-bearing service from the secured overlay.
+  Service name for verification. In the CEPv1 secured overlay, dial the node-specific Service and set tlsServerName to the shared publisher serving identity.
 - `Client certificate required` means the caller did not present a certificate
   signed by a CA in the server trust bundle.
 - `Invalid OAuth token` means TokenReview rejected the token or its audience.

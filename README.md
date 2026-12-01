@@ -106,42 +106,11 @@ HTTP consumer example
 
 ## Authentication
 
-Cloud Event Proxy supports enterprise-grade authentication with mTLS and OAuth for secure event communication.
+Event API authentication defaults off on 5.0. For production, enable both mTLS and bearer-token authentication on the publisher and callback. The PTP Operator source deployment uses `make deploy SECURED=true ENABLE_EVENT_AUTH=true`. From this repository deploy the matching example consumer with `make deploy-consumer SECURED=true`.
 
-**Quick Setup:**
-```bash
-# Deploy consumer with authentication
-export CLUSTER_NAME="your-cluster.example.com"
-make deploy-consumer
-```
+### Consumer examples
 
-For detailed setup and configuration, see:
-- **[Authentication Setup Guide](examples/manifests/auth/README.md)** - Complete setup using OpenShift components
-- **[Implementation Details](AUTHENTICATION_IMPLEMENTATION.md)** - Technical implementation guide
-- **[Consumer Examples](examples/consumer/README.md)** - Working examples with authentication
-
-### Consumer Examples
-
-The repository includes fully functional consumer examples demonstrating:
-
-- **Basic Consumer**: Simple event consumer without authentication
-- **Authenticated Consumer**: Consumer with mTLS and OAuth authentication
-- **OpenShift Integration**: Automated deployment with Service CA and OAuth server
-
-Quick start:
-```bash
-# Deploy authenticated consumer with default cluster name (openshift.local)
-make deploy-consumer
-
-# Deploy with custom cluster name
-export CLUSTER_NAME=your-cluster-name.com
-make deploy-consumer
-
-# Run authentication examples
-cd examples/auth-examples && go run auth-examples.go
-```
-
-
+The secured overlay connects to the node-specific publisher Service and verifies the shared serving identity. See the [consumer manifests](examples/manifests/README.md) and [credential setup](examples/manifests/auth/README.md).
 
 ## Development and Testing
 

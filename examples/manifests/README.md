@@ -32,6 +32,8 @@ used to generate authentication settings.
 See [the authentication guide](auth/README.md) for configuration and
 verification commands.
 
+After the operator merges the new CA and the updated Secrets are mounted, restart the CEPv1 publisher and any running consumer whose TLS files changed. The helper provisions credentials. It does not reload these processes.
+
 ## Components
 
 - `base/`: shared namespace, ServiceAccount, service, deployment, and RBAC.
@@ -66,6 +68,7 @@ The generated consumer configuration is:
 {
   "enableMTLS": true,
   "useServiceCA": true,
+  "tlsServerName": "ptp-event-publisher-server.openshift-ptp.svc.cluster.local",
   "clientCertPath": "/etc/cloud-event-consumer/client-certs/tls.crt",
   "clientKeyPath": "/etc/cloud-event-consumer/client-certs/tls.key",
   "serverCertPath": "/etc/cloud-event-consumer/server-certs/tls.crt",

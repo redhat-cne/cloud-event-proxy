@@ -83,12 +83,7 @@ var (
 	namespace               string
 	authConfigPath          string
 
-	// authenticatedPushClient, when non-nil, is used to PUSH events to
-	// subscriber callback endpoints registered with an https:// EndpointURI. It
-	// presents the producer's client certificate (mTLS) and/or bearer token per
-	// O-RAN CR-0003 clause 3.2. It stays nil when no push credentials are
-	// configured, in which case only plaintext http:// (same-pod loopback)
-	// callbacks are pushed to.
+	// authenticatedPushClient carries the configured credentials for HTTPS callbacks.
 	authenticatedPushClient   *restclient.Rest
 	pushAuthenticationEnabled bool
 
@@ -187,10 +182,7 @@ func main() {
 		pushAuthenticationEnabled = pushAuthConfig.IsAuthenticationEnabled()
 		if pushAuthenticationEnabled {
 			if authenticatedPushClient, err = restclient.NewAuthenticated(pushAuthConfig); err != nil {
-				// Do not crash: a deployment may secure only its inbound API and
-				// still push to a same-pod loopback consumer over http. Warn so
-				// the misconfiguration is visible; pushes to https:// callbacks
-				// will then fail closed instead of leaking cleartext.
+				// Inbound requests can still succeed while secured HTTPS delivery is unavailable.
 				log.Warnf("push client will not present credentials (%v); events pushed to https:// subscriber endpoints will fail until producer client cert/token are configured", err)
 				authenticatedPushClient = nil
 			} else {
@@ -390,10 +382,7 @@ func ProcessOutChannel(wg *sync.WaitGroup, scConfig *common.SCConfiguration) {
 						if len(eventSubscribers) != 0 {
 							for clientID, endPointURI := range eventSubscribers {
 								if endPointURI != nil {
-									// Select per subscriber: an https:// callback
-									// (remote consumer) is pushed to over an
-									// authenticated TLS client; an http:// callback
-									// (same-pod loopback) over the plain client.
+									// Stored HTTP endpoints select the plain client regardless of destination.
 									restClient := pushClientFor(endPointURI)
 									if restClient == nil {
 										log.Errorf("no authenticated push client for secured callback %s; skipping event", endPointURI)

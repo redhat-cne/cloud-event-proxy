@@ -262,7 +262,7 @@ func StartPubSubService(scConfig *SCConfiguration, authConfig *restapi.AuthConfi
 	return err
 }
 
-// CreatePublisher creates a publisher objects
+// CreatePublisher registers directly with the embedded server or uses the remote API.
 func CreatePublisher(config *SCConfiguration, publisher pubsub.PubSub) (pub pubsub.PubSub, err error) {
 	if config.RestAPI != nil {
 		return config.RestAPI.RegisterPublisher(publisher)

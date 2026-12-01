@@ -217,16 +217,8 @@ func initializeAuthentication() error {
 	return nil
 }
 
-// callbackAuthMiddleware enforces on the consumer's inbound callback endpoints
-// (/event, /ack/event) the same authentication the publisher enforces on its
-// APIs. Every enabled mechanism must pass: a verified client certificate when
-// mTLS is enabled and a valid
-// bearer token (Kubernetes TokenReview) when OAuth is enabled. This closes the
-// O-RAN CR-0003 clause 4.1.1 gap for a consumer in a separate POD/VM: the pushed
-// CloudEvent is authenticated, not merely transported over TLS. It mirrors
-// rest-api's combinedAuthMiddleware, so CreateServerTLSConfig can keep
-// VerifyClientCertIfGiven (allowing OAuth-only) while presented
-// certificates are still required here when mTLS is on.
+// callbackAuthMiddleware requires each configured credential for callback requests,
+// including loopback. TLS verifies presented certificates before this handler runs.
 func callbackAuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// No authentication configured: plain-HTTP callback, pass through.
