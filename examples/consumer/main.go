@@ -219,23 +219,18 @@ func initializeAuthentication() error {
 
 // callbackAuthMiddleware enforces on the consumer's inbound callback endpoints
 // (/event, /ack/event) the same authentication the publisher enforces on its
-// APIs: a same-pod loopback caller is trusted, otherwise every enabled mechanism
-// must pass - a verified client certificate when mTLS is enabled and a valid
+// APIs. Every enabled mechanism must pass: a verified client certificate when
+// mTLS is enabled and a valid
 // bearer token (Kubernetes TokenReview) when OAuth is enabled. This closes the
 // O-RAN CR-0003 clause 4.1.1 gap for a consumer in a separate POD/VM: the pushed
 // CloudEvent is authenticated, not merely transported over TLS. It mirrors
 // rest-api's combinedAuthMiddleware, so CreateServerTLSConfig can keep
-// VerifyClientCertIfGiven (allowing OAuth-only and loopback) while presented
+// VerifyClientCertIfGiven (allowing OAuth-only) while presented
 // certificates are still required here when mTLS is on.
 func callbackAuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// No authentication configured: plain-HTTP callback, pass through.
 		if authConfig == nil || (!authConfig.EnableMTLS && !authConfig.EnableOAuth) {
-			next.ServeHTTP(w, req)
-			return
-		}
-		// Trusted loopback fast-path (same-pod producer self-call).
-		if isLoopbackRemoteAddr(req.RemoteAddr) {
 			next.ServeHTTP(w, req)
 			return
 		}
@@ -271,17 +266,6 @@ func callbackAuthMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, req)
 	})
-}
-
-// isLoopbackRemoteAddr reports whether an http.Request RemoteAddr is a loopback
-// address (a same-pod caller), which is trusted and exempt from callback auth.
-func isLoopbackRemoteAddr(remoteAddr string) bool {
-	host, _, err := net.SplitHostPort(remoteAddr)
-	if err != nil {
-		host = remoteAddr
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 // getScheme returns the appropriate URL scheme based on authentication configuration.

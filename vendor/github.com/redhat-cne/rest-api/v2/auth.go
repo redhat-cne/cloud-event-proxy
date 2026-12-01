@@ -106,35 +106,12 @@ type TokenValidator interface {
 
 // SetTokenValidator installs the bearer-token validator used when OAuth is
 // enabled. When OAuth is enabled and no validator is installed, all
-// non-localhost requests fail closed (401).
+// protected requests fail closed (401).
 func (s *Server) SetTokenValidator(v TokenValidator) {
 	s.tokenValidator = v
 }
 
-// isLoopbackRemoteAddr reports whether the request originates from the local
-// loopback interface (same pod). Such requests never leave the pod's network
-// namespace and are treated as a trusted fast-path.
-func isLoopbackRemoteAddr(remoteAddr string) bool {
-	if remoteAddr == "" {
-		return false
-	}
-	host := remoteAddr
-	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
-		host = h
-	}
-	host = strings.Trim(host, "[]")
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback()
-	}
-	return host == "localhost"
-}
-
-// isLoopbackEndpointURI reports whether an endpoint URI's host is a loopback
-// address (localhost, 127.0.0.0/8 or ::1). The ptp plugin self-registers its
-// publishers with an in-pod loopback endpointURI; such an endpoint is the
-// server's own dummy callback, already covered by the auth loopback fast-path,
-// so its reachability need not (and under mTLS cannot) be probed against a
-// Service-CA serving cert that only carries the *.svc SANs.
+// isLoopbackEndpointURI reports whether an endpoint hostname is loopback.
 func isLoopbackEndpointURI(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -344,20 +321,9 @@ func (c *AuthConfig) ApplyTLSProfile(cfg *tls.Config) {
 
 // combinedAuthMiddleware enforces mTLS and/or OAuth on protected endpoints.
 //
-// Requests from the local loopback interface (same pod) are treated as a
-// trusted fast-path and skip authentication - they never leave the pod. All
-// other (FQDN / service-DNS / external) requests must satisfy every enabled
-// mechanism: a verified client certificate when mTLS is enabled, and a valid
-// bearer token when OAuth is enabled.
+// All protected HTTP requests must satisfy each enabled mechanism.
 func (s *Server) combinedAuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Trusted loopback fast-path (same pod, e.g. in-process producer self-call).
-		if isLoopbackRemoteAddr(r.RemoteAddr) {
-			log.Debugf("allowing loopback connection from %s for %s", r.RemoteAddr, r.URL.Path)
-			next.ServeHTTP(w, r)
-			return
-		}
-
 		// mTLS: the TLS handshake (ClientAuth: VerifyClientCertIfGiven) has
 		// already verified any presented certificate chain against the CA pool;
 		// here we require that a client certificate was in fact presented.

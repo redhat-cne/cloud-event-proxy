@@ -795,9 +795,8 @@ func (s *Server) Start() {
 				MinVersion:   tls.VersionTLS12,
 			}
 			if s.authConfig.EnableMTLS {
-				// VerifyClientCertIfGiven lets loopback clients connect without a
-				// certificate while verifying any certificate that is presented.
-				// Middleware requires a verified certificate for non-loopback requests.
+				// VerifyClientCertIfGiven permits unauthenticated health probes.
+				// Protected routes require a verified client certificate.
 				tlsConfig.ClientAuth = tls.VerifyClientCertIfGiven
 				tlsConfig.ClientCAs = s.caCertPool
 			}

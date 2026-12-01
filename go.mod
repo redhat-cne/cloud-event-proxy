@@ -80,4 +80,4 @@ replace k8s.io/kube-openapi => k8s.io/kube-openapi v0.0.0-20220328201542-3ee0da9
 replace golang.org/x/net => github.com/openshift-sustaining/net v0.43.0-sec.4
 
 // Use the reviewed CEPv1 REST API changes pending upstream merge.
-replace github.com/redhat-cne/rest-api => github.com/jzding/rest-api v0.0.0-20261201002238-8237c50ec021
+replace github.com/redhat-cne/rest-api => github.com/jzding/rest-api v0.0.0-20261201002801-5d689dc3c233

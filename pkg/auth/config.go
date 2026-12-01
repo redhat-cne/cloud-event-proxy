@@ -137,8 +137,7 @@ func (c *ClientAuthConfig) CreateTLSConfig() (*tls.Config, error) {
 	// sourced from the cluster TLSSecurityProfile. It may raise MinVersion above
 	// the TLS 1.2 floor. No hostname verification is skipped: FQDN / service-DNS
 	// connections must present a valid server certificate signed by the
-	// configured CA. In-pod loopback callers use the plaintext localhost
-	// fast-path and never reach this path.
+	// configured CA.
 	c.ApplyTLSProfile(tlsConfig)
 
 	log.Info("Created TLS client configuration")
@@ -154,9 +153,8 @@ func (c *ClientAuthConfig) hasTLSConfig() bool {
 // as the event-consumer callback endpoint that receives pushed CloudEvents.
 // It presents the server certificate (ServerCertPath/ServerKeyPath) and, when a
 // CA is configured, verifies a client certificate presented by the pushing
-// producer (mTLS). Client certs are verified when presented but not strictly
-// required, so a producer may instead authenticate with an OAuth bearer token
-// and an in-pod loopback caller needs no cert. The centrally-managed TLS profile
+// producer (mTLS). The HTTP callback handler requires a verified client
+// certificate when mTLS is enabled. The centrally-managed TLS profile
 // (min version + cipher suites from the cluster TLSSecurityProfile) is applied
 // on top.
 //
@@ -189,19 +187,8 @@ func (c *ClientAuthConfig) CreateServerTLSConfig() (*tls.Config, error) {
 			return nil, fmt.Errorf("failed to parse CA certificate")
 		}
 		tlsConfig.ClientCAs = caCertPool
-		// Verify a client certificate when the producer presents one (mTLS) but
-		// do not hard-require it at the handshake: a producer may authenticate
-		// with an OAuth bearer token instead, and same-pod loopback pushes carry
-		// no cert. This mirrors rest-api's server TLS config.
-		//
-		// SECURITY CONTRACT: because a missing client certificate is tolerated
-		// here, the HTTP handler in front of this listener MUST enforce
-		// authentication per request - require a verified client certificate
-		// when EnableMTLS and validate the bearer token when EnableOAuth (with a
-		// same-pod loopback exemption), exactly as rest-api's
-		// combinedAuthMiddleware and the example consumer's callbackAuthMiddleware
-		// do. Serving traffic straight off this tls.Config without that handler
-		// would accept unauthenticated requests.
+		// Verify presented certificates at the handshake. The callback middleware
+		// requires the certificate and enforces any enabled bearer-token checks.
 		tlsConfig.ClientAuth = tls.VerifyClientCertIfGiven
 	}
 
