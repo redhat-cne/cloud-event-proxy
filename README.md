@@ -106,7 +106,7 @@ HTTP consumer example
 
 ## Authentication
 
-Event API authentication defaults off on 5.0. For production, enable both mTLS and bearer-token authentication on the publisher and callback. The PTP Operator source deployment uses `make deploy SECURED=true ENABLE_EVENT_AUTH=true`. From this repository deploy the matching example consumer with `make deploy-consumer SECURED=true`.
+Event API authentication defaults off on 5.0. For production, enable both mTLS and bearer-token authentication on the publisher and callback. The PTP Operator source deployment uses `make deploy SECURED=true`. From this repository deploy the matching example consumer with `make deploy-consumer SECURED=true`.
 
 ### Consumer examples
 
