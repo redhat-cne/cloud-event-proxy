@@ -78,6 +78,11 @@ func (s *Server) createSubscription(w http.ResponseWriter, r *http.Request) {
 		localmetrics.UpdateSubscriptionCount(localmetrics.FAILCREATE, 1)
 		return
 	}
+	if err = validateEndpointURI(endPointURI); err != nil {
+		respondWithStatusCode(w, http.StatusBadRequest, err.Error())
+		localmetrics.UpdateSubscriptionCount(localmetrics.FAILCREATE, 1)
+		return
+	}
 	for id, address := range s.subscriberAPI.GetClientIDAddressByResource(sub.GetResource()) {
 		if address.String() == endPointURI {
 			respondWithStatusCode(w, http.StatusConflict,
@@ -122,7 +127,11 @@ func (s *Server) createSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	restClient := restclient.New()
+	// Use the server's SSRF-hardened HTTP client (resolve-then-validate dialer
+	// plus no-redirect policy) for the initial-notification POST to the
+	// caller-supplied EndpointURI, rather than the default client which would
+	// follow redirects and dial arbitrary resolved addresses.
+	restClient := restclient.NewWithClient(s.HTTPClient)
 	// make sure event ID is unique
 	out.Data.SetID(uuid.New().String())
 	status, err := restClient.PostCloudEvent(sub.EndPointURI, *out.Data)
@@ -186,7 +195,6 @@ func (s *Server) createSubscription(w http.ResponseWriter, r *http.Request) {
 //	204: noContent
 func (s *Server) createPublisher(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
-	var response *http.Response
 	bodyBytes, err := io.ReadAll(r.Body)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
@@ -198,38 +206,58 @@ func (s *Server) createPublisher(w http.ResponseWriter, r *http.Request) {
 		respondWithError(w, "marshalling error")
 		return
 	}
-	if pub.GetEndpointURI() != "" {
-		response, err = s.HTTPClient.Post(pub.GetEndpointURI(), cloudevents.ApplicationJSON, nil)
-		if err != nil {
-			log.Infof("there was an error validating the publisher endpointurl %v, publisher won't be created.", err)
-			localmetrics.UpdatePublisherCount(localmetrics.FAILCREATE, 1)
-			respondWithError(w, err.Error())
-			return
-		}
-		defer response.Body.Close()
-		if response.StatusCode != http.StatusNoContent {
-			log.Infof("there was an error validating endpointurl %s returned status code %d", pub.GetEndpointURI(), response.StatusCode)
-			localmetrics.UpdatePublisherCount(localmetrics.FAILCREATE, 1)
-			respondWithError(w, "return url validation check failed for create publisher,check endpointURI")
-			return
-		}
+	if err = s.validatePublisherEndpoint(pub); err != nil {
+		localmetrics.UpdatePublisherCount(localmetrics.FAILCREATE, 1)
+		respondWithError(w, err.Error())
+		return
 	}
+	newPub, err := s.RegisterPublisher(pub)
+	if err != nil {
+		respondWithError(w, err.Error())
+		return
+	}
+	respondWithJSON(w, http.StatusCreated, newPub)
+}
 
-	// check pub.EndpointURI by get
+func (s *Server) validatePublisherEndpoint(pub pubsub.PubSub) error {
+	endpoint := pub.GetEndpointURI()
+	if endpoint == "" {
+		return nil
+	}
+	if err := validateEndpointURI(endpoint); err != nil {
+		return err
+	}
+	// The advertised local dummy callback may use a serving certificate with only Service DNS SANs.
+	if isLoopbackEndpointURI(endpoint) {
+		return nil
+	}
+	response, err := s.HTTPClient.Post(endpoint, cloudevents.ApplicationJSON, nil)
+	if err != nil {
+		return fmt.Errorf("validate publisher endpoint: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("publisher endpoint validation returned HTTP %d", response.StatusCode)
+	}
+	return nil
+}
+
+// RegisterPublisher registers a publisher supplied by a trusted in-process plugin.
+// HTTP callers also pass endpoint validation before invoking this method.
+func (s *Server) RegisterPublisher(pub pubsub.PubSub) (pubsub.PubSub, error) {
 	pub.SetID(uuid.New().String())
 	_ = pub.SetURILocation(fmt.Sprintf("http://localhost:%d%s%s/%s", s.port, s.apiPath, "publishers", pub.ID)) //nolint:errcheck
 	newPub, err := s.pubSubAPI.CreatePublisher(pub)
 	if err != nil {
 		log.Infof("error creating publisher %v", err)
 		localmetrics.UpdatePublisherCount(localmetrics.FAILCREATE, 1)
-		respondWithError(w, err.Error())
-		return
+		return newPub, err
 	}
 	log.Infof("publisher created successfully.")
 	// go ahead and create QDR to this address
 	s.sendOut(channel.PUBLISHER, &newPub)
 	localmetrics.UpdatePublisherCount(localmetrics.ACTIVE, 1)
-	respondWithJSON(w, http.StatusCreated, newPub)
+	return newPub, nil
 }
 
 func (s *Server) sendOut(eType channel.Type, sub *pubsub.PubSub) {

@@ -16,6 +16,7 @@ package restclient
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	ce "github.com/cloudevents/sdk-go/v2/event"
+	"github.com/redhat-cne/cloud-event-proxy/pkg/auth"
 	"github.com/redhat-cne/sdk-go/pkg/event"
 	"github.com/redhat-cne/sdk-go/pkg/types"
 	log "github.com/sirupsen/logrus"
@@ -36,16 +38,42 @@ var (
 
 // Rest client to make http request
 type Rest struct {
-	client http.Client
+	client *http.Client
 }
 
 // New get new rest client
 func New() *Rest {
 	return &Rest{
-		client: http.Client{
+		client: &http.Client{
 			Timeout: httpTimeout,
 		},
 	}
+}
+
+// NewWithInsecureSkipVerify creates a new rest client that skips certificate verification
+func NewWithInsecureSkipVerify() *Rest {
+	return &Rest{
+		client: &http.Client{
+			Timeout: httpTimeout,
+			Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{
+					InsecureSkipVerify: true,
+				},
+			},
+		},
+	}
+}
+
+// NewAuthenticated creates a new authenticated rest client
+func NewAuthenticated(authConfig *auth.AuthConfig) (*Rest, error) {
+	authClient, err := auth.NewAuthenticatedClient(authConfig)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create authenticated client: %v", err)
+	}
+
+	return &Rest{
+		client: authClient.GetClient(),
+	}, nil
 }
 
 // PostEvent post an event to the give url and check for error
@@ -79,7 +107,9 @@ func (r *Rest) Post(url *types.URI, data []byte) (int, error) {
 		return http.StatusBadRequest, fmt.Errorf("error creating post request %v", err)
 	}
 	request.Header.Set("content-type", "application/json")
+
 	response, err := r.client.Do(request)
+
 	if err != nil {
 		log.Error("error in post response")
 		return http.StatusBadRequest, err
@@ -90,7 +120,7 @@ func (r *Rest) Post(url *types.URI, data []byte) (int, error) {
 		body, readErr := io.ReadAll(response.Body)
 		if readErr != nil {
 			log.Error("error in reading response body")
-			return http.StatusBadRequest, err
+			return http.StatusBadRequest, readErr
 		}
 		if len(body) > 0 {
 			log.Debugf("%s return response %s\n", url.String(), string(body))
@@ -101,15 +131,20 @@ func (r *Rest) Post(url *types.URI, data []byte) (int, error) {
 
 // PostWithReturn post with data and return data
 func (r *Rest) PostWithReturn(url *types.URI, data []byte) (int, []byte) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	return r.PostWithReturnContext(context.Background(), url, data)
+}
+
+// PostWithReturnContext posts data and returns the response using ctx.
+func (r *Rest) PostWithReturnContext(ctx context.Context, url *types.URI, data []byte) (int, []byte) {
 	request, err := http.NewRequestWithContext(ctx, "POST", url.String(), bytes.NewBuffer(data))
 	if err != nil {
 		log.Errorf("error creating post with return: %v", err)
 		return http.StatusBadRequest, nil
 	}
 	request.Header.Set("content-type", "application/json")
+
 	res, err := r.client.Do(request)
+
 	if err != nil {
 		log.Errorf("error in post response to %s: %v", url, err)
 		return http.StatusBadRequest, nil
@@ -135,7 +170,9 @@ func (r *Rest) Put(url *types.URI) int {
 		return http.StatusBadRequest
 	}
 	request.Header.Set("content-type", "application/json")
+
 	res, err := r.client.Do(request)
+
 	if err != nil {
 		log.Errorf("error in put response to %s: %v", url, err)
 		return http.StatusBadRequest
@@ -154,7 +191,9 @@ func (r *Rest) Delete(url *types.URI) int {
 		return http.StatusBadRequest
 	}
 	request.Header.Set("content-type", "application/json")
+
 	res, err := r.client.Do(request)
+
 	if err != nil {
 		log.Errorf("error in delete response to %s: %v", url, err)
 		return http.StatusBadRequest
@@ -165,14 +204,19 @@ func (r *Rest) Delete(url *types.URI) int {
 
 // Get  http request
 func (r *Rest) Get(url *types.URI) (int, []byte, error) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	return r.GetContext(context.Background(), url)
+}
+
+// GetContext performs a GET request using ctx.
+func (r *Rest) GetContext(ctx context.Context, url *types.URI) (int, []byte, error) {
 	request, err := http.NewRequestWithContext(ctx, "GET", url.String(), nil)
 	if err != nil {
 		return http.StatusBadRequest, nil, fmt.Errorf("error creating get request: %v", err)
 	}
 	request.Header.Set("content-type", "application/json")
+
 	res, err := r.client.Do(request)
+
 	if err != nil {
 		return http.StatusBadRequest, nil, fmt.Errorf("error in get response to %s: %v", url, err)
 	}

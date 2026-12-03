@@ -33,6 +33,7 @@ import (
 
 	"github.com/redhat-cne/rest-api/pkg/localmetrics"
 
+	"github.com/redhat-cne/cloud-event-proxy/pkg/auth"
 	"github.com/redhat-cne/cloud-event-proxy/pkg/restclient"
 	restapi "github.com/redhat-cne/rest-api/v2"
 	"github.com/redhat-cne/sdk-go/pkg/channel"
@@ -180,6 +181,7 @@ type SCConfiguration struct {
 	StorageType       storageClient.StorageTypeType
 	K8sClient         *storageClient.Client
 	RestAPI           *restapi.Server
+	AuthConfig        *restapi.AuthConfig
 }
 
 // ClientID ... read clientID from the configurations
@@ -227,7 +229,7 @@ func GetBoolEnv(key string) bool {
 }
 
 // StartPubSubService starts rest api service to manage events publishers and subscriptions
-func StartPubSubService(scConfig *SCConfiguration) (err error) {
+func StartPubSubService(scConfig *SCConfiguration, authConfig *restapi.AuthConfig) (err error) {
 	// init
 	if scConfig.TransportHost == nil {
 		scConfig.TransportHost.Type = UNKNOWN
@@ -236,8 +238,21 @@ func StartPubSubService(scConfig *SCConfiguration) (err error) {
 	scConfig.SubscriberAPI.ReloadStore()
 	// use EventOutCh instead since this is only used in producer side
 	server := restapi.InitServer(scConfig.APIPort, scConfig.TransportHost.Host, scConfig.APIPath,
-		scConfig.StorePath, scConfig.EventOutCh, scConfig.CloseCh, nil)
+		scConfig.StorePath, scConfig.EventOutCh, scConfig.CloseCh, nil, authConfig)
 	scConfig.RestAPI = server
+	scConfig.AuthConfig = authConfig
+	// When OAuth is enabled, install an in-process Kubernetes TokenReview
+	// validator so bearer tokens (ServiceAccount JWTs and opaque OpenShift OAuth
+	// tokens) are cryptographically verified against the API server. Without a
+	// validator the server fails closed on all protected requests.
+	if authConfig != nil && authConfig.EnableOAuth {
+		validator, verr := auth.NewTokenReviewValidator()
+		if verr != nil {
+			return fmt.Errorf("failed to initialize OAuth TokenReview validator: %w", verr)
+		}
+		server.SetTokenValidator(validator)
+		log.Info("OAuth TokenReview validator installed")
+	}
 	server.Start()
 	err = server.EndPointHealthChk()
 	if err == nil {
@@ -247,13 +262,32 @@ func StartPubSubService(scConfig *SCConfiguration) (err error) {
 	return err
 }
 
-// CreatePublisher creates a publisher objects
+// CreatePublisher registers directly with the embedded server or uses the remote API.
 func CreatePublisher(config *SCConfiguration, publisher pubsub.PubSub) (pub pubsub.PubSub, err error) {
+	if config.RestAPI != nil {
+		return config.RestAPI.RegisterPublisher(publisher)
+	}
 	apiURL := fmt.Sprintf("%s%s", config.BaseURL.String(), "publishers")
 	var pubB []byte
 	var status int
 	if pubB, err = json.Marshal(&publisher); err == nil {
-		rc := restclient.New()
+		var rc *restclient.Rest
+		if config.AuthConfig != nil {
+			// Use the authenticated client when calling a remote REST API
+			// Create ClientAuthConfig that embeds the restapi.AuthConfig
+			clientAuthConfig := &auth.ClientAuthConfig{
+				AuthConfig:     config.AuthConfig,
+				ClientCertPath: config.AuthConfig.ClientCertPath,
+				ClientKeyPath:  config.AuthConfig.ClientKeyPath,
+			}
+			rc, err = restclient.NewAuthenticated(clientAuthConfig)
+			if err != nil {
+				return pub, fmt.Errorf("failed to create authenticated client: %v", err)
+			}
+		} else {
+			// Use regular client when no auth config
+			rc = restclient.New()
+		}
 		if status, pubB = rc.PostWithReturn(types.ParseURI(apiURL), pubB); status != http.StatusCreated {
 			err = fmt.Errorf("publisher creation api at %s, returned status %d", apiURL, status)
 			return

@@ -14,6 +14,7 @@ import (
 	"k8s.io/utils/pointer"
 
 	"github.com/redhat-cne/cloud-event-proxy/pkg/common"
+	"github.com/redhat-cne/cloud-event-proxy/pkg/restclient"
 	ceEvent "github.com/redhat-cne/sdk-go/pkg/event"
 	"github.com/redhat-cne/sdk-go/pkg/event/ptp"
 	"github.com/redhat-cne/sdk-go/pkg/types"
@@ -49,6 +50,26 @@ func freeTCPPort() (int, error) {
 	port := l.Addr().(*net.TCPAddr).Port
 	_ = l.Close()
 	return port, nil
+}
+
+func TestPushClientForStoredHTTPCallback(t *testing.T) {
+	previousEnabled, previousClient := pushAuthenticationEnabled, authenticatedPushClient
+	t.Cleanup(func() {
+		pushAuthenticationEnabled, authenticatedPushClient = previousEnabled, previousClient
+	})
+	httpEndpoint := types.ParseURI("http://consumer.example/event")
+	httpsEndpoint := types.ParseURI("https://consumer.example/event")
+
+	pushAuthenticationEnabled = false
+	assert.NotNil(t, pushClientFor(httpEndpoint), "unsecured delivery still accepts HTTP")
+
+	pushAuthenticationEnabled = true
+	authenticatedPushClient = restclient.New()
+	assert.Nil(t, pushClientFor(httpEndpoint), "secured delivery must skip existing HTTP callbacks")
+	assert.Same(t, authenticatedPushClient, pushClientFor(httpsEndpoint))
+
+	authenticatedPushClient = nil
+	assert.Nil(t, pushClientFor(httpsEndpoint), "missing credentials must block secured delivery")
 }
 
 func TestSidecar_Main(t *testing.T) {
@@ -94,8 +115,13 @@ func TestSidecar_Main(t *testing.T) {
 	log.Infof("Configuration set to %#v", scConfig)
 
 	//start rest service
-	err = common.StartPubSubService(scConfig)
+	err = common.StartPubSubService(scConfig, nil)
 	assert.Nil(t, err)
+
+	// Clean up any existing subscriptions and publishers from previous test runs
+	_ = scConfig.PubSubAPI.DeleteAllSubscriptions()
+	_ = scConfig.PubSubAPI.DeleteAllPublishers()
+	_, _ = scConfig.SubscriberAPI.DeleteAllSubscriptions()
 
 	// imitate main process
 	wg.Add(1)
