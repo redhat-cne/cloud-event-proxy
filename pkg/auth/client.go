@@ -85,8 +85,8 @@ func NewAuthenticatedClient(authConfig *AuthConfig) (*AuthenticatedClient, error
 		client.CheckRedirect = rejectInsecureRedirect
 	}
 	if authConfig.EnableOAuth {
-		if _, err := readBearerToken(authConfig); err != nil {
-			return nil, err
+		if _, tokenErr := readBearerToken(authConfig); tokenErr != nil {
+			return nil, tokenErr
 		}
 	}
 
