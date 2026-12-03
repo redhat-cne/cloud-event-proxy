@@ -38,14 +38,13 @@ var (
 
 // Rest client to make http request
 type Rest struct {
-	client     http.Client
-	authClient *auth.AuthenticatedClient
+	client *http.Client
 }
 
 // New get new rest client
 func New() *Rest {
 	return &Rest{
-		client: http.Client{
+		client: &http.Client{
 			Timeout: httpTimeout,
 		},
 	}
@@ -54,7 +53,7 @@ func New() *Rest {
 // NewWithInsecureSkipVerify creates a new rest client that skips certificate verification
 func NewWithInsecureSkipVerify() *Rest {
 	return &Rest{
-		client: http.Client{
+		client: &http.Client{
 			Timeout: httpTimeout,
 			Transport: &http.Transport{
 				TLSClientConfig: &tls.Config{
@@ -73,8 +72,7 @@ func NewAuthenticated(authConfig *auth.AuthConfig) (*Rest, error) {
 	}
 
 	return &Rest{
-		client:     *authClient.GetClient(),
-		authClient: authClient,
+		client: authClient.GetClient(),
 	}, nil
 }
 
@@ -110,12 +108,7 @@ func (r *Rest) Post(url *types.URI, data []byte) (int, error) {
 	}
 	request.Header.Set("content-type", "application/json")
 
-	var response *http.Response
-	if r.authClient != nil {
-		response, err = r.authClient.Do(request)
-	} else {
-		response, err = r.client.Do(request)
-	}
+	response, err := r.client.Do(request)
 
 	if err != nil {
 		log.Error("error in post response")
@@ -127,7 +120,7 @@ func (r *Rest) Post(url *types.URI, data []byte) (int, error) {
 		body, readErr := io.ReadAll(response.Body)
 		if readErr != nil {
 			log.Error("error in reading response body")
-			return http.StatusBadRequest, err
+			return http.StatusBadRequest, readErr
 		}
 		if len(body) > 0 {
 			log.Debugf("%s return response %s\n", url.String(), string(body))
@@ -150,12 +143,7 @@ func (r *Rest) PostWithReturnContext(ctx context.Context, url *types.URI, data [
 	}
 	request.Header.Set("content-type", "application/json")
 
-	var res *http.Response
-	if r.authClient != nil {
-		res, err = r.authClient.Do(request)
-	} else {
-		res, err = r.client.Do(request)
-	}
+	res, err := r.client.Do(request)
 
 	if err != nil {
 		log.Errorf("error in post response to %s: %v", url, err)
@@ -183,12 +171,7 @@ func (r *Rest) Put(url *types.URI) int {
 	}
 	request.Header.Set("content-type", "application/json")
 
-	var res *http.Response
-	if r.authClient != nil {
-		res, err = r.authClient.Do(request)
-	} else {
-		res, err = r.client.Do(request)
-	}
+	res, err := r.client.Do(request)
 
 	if err != nil {
 		log.Errorf("error in put response to %s: %v", url, err)
@@ -209,12 +192,7 @@ func (r *Rest) Delete(url *types.URI) int {
 	}
 	request.Header.Set("content-type", "application/json")
 
-	var res *http.Response
-	if r.authClient != nil {
-		res, err = r.authClient.Do(request)
-	} else {
-		res, err = r.client.Do(request)
-	}
+	res, err := r.client.Do(request)
 
 	if err != nil {
 		log.Errorf("error in delete response to %s: %v", url, err)
@@ -237,12 +215,7 @@ func (r *Rest) GetContext(ctx context.Context, url *types.URI) (int, []byte, err
 	}
 	request.Header.Set("content-type", "application/json")
 
-	var res *http.Response
-	if r.authClient != nil {
-		res, err = r.authClient.Do(request)
-	} else {
-		res, err = r.client.Do(request)
-	}
+	res, err := r.client.Do(request)
 
 	if err != nil {
 		return http.StatusBadRequest, nil, fmt.Errorf("error in get response to %s: %v", url, err)

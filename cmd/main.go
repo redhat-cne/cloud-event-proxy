@@ -91,16 +91,16 @@ var (
 	GitCommit = "Undefined"
 )
 
-// pushClientFor selects the REST client used to push an event to a subscriber
-// callback. Secured HTTPS delivery requires the authenticated client.
-func pushClientFor(endPointURI *types.URI) *restclient.Rest {
-	if pushAuthenticationEnabled && endPointURI != nil && endPointURI.Scheme == "https" {
-		// Remote consumer: only push over the authenticated client. When it is
-		// unavailable, return nil so the caller skips this (unauthenticated)
-		// delivery.
-		return authenticatedPushClient
+// pushClientFor selects a client for event delivery. Authentication requires
+// HTTPS even when a subscription was saved before security was enabled.
+func pushClientFor(endpoint *types.URI) *restclient.Rest {
+	if !pushAuthenticationEnabled {
+		return restclient.New()
 	}
-	return restclient.New()
+	if endpoint == nil || endpoint.Scheme != "https" {
+		return nil
+	}
+	return authenticatedPushClient
 }
 
 func getMajorVersion(version string) (int, error) {
@@ -382,7 +382,6 @@ func ProcessOutChannel(wg *sync.WaitGroup, scConfig *common.SCConfiguration) {
 						if len(eventSubscribers) != 0 {
 							for clientID, endPointURI := range eventSubscribers {
 								if endPointURI != nil {
-									// Stored HTTP endpoints select the plain client regardless of destination.
 									restClient := pushClientFor(endPointURI)
 									if restClient == nil {
 										log.Errorf("no authenticated push client for secured callback %s; skipping event", endPointURI)

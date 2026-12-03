@@ -71,30 +71,23 @@ func NewAuthenticatedClient(authConfig *AuthConfig) (*AuthenticatedClient, error
 		Timeout: 30 * time.Second,
 	}
 
-	if authConfig.hasTLSConfig() {
-		tlsConfig, err := authConfig.CreateTLSConfig()
-		if err != nil {
-			return nil, fmt.Errorf("failed to create TLS configuration: %v", err)
-		}
-
-		client.Transport = &http.Transport{
-			TLSClientConfig: tlsConfig,
-		}
-		log.Info("Configured HTTP client TLS settings")
+	tlsConfig, err := authConfig.CreateTLSConfig()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create TLS configuration: %w", err)
 	}
-
-	// When OAuth is enabled, block redirects that would downgrade a
-	// token-bearing request to cleartext. Also verify the token is readable up
-	// front so misconfiguration fails fast; the token itself is (re)read on
-	// every request in Do to tolerate ServiceAccount token rotation.
-	if authConfig.EnableOAuth || authConfig.EnableMTLS || authConfig.TLSServerName != "" {
+	transport := &http.Transport{TLSClientConfig: tlsConfig}
+	if authConfig.IsAuthenticationEnabled() {
+		client.Transport = &authenticatedTransport{Transport: transport, config: authConfig}
+	} else if tlsConfig != nil {
+		client.Transport = transport
+	}
+	if authConfig.IsAuthenticationEnabled() || authConfig.TLSServerName != "" {
 		client.CheckRedirect = rejectInsecureRedirect
 	}
 	if authConfig.EnableOAuth {
-		if _, err := authConfig.GetOAuthToken(); err != nil {
-			return nil, fmt.Errorf("failed to get OAuth token: %v", err)
+		if _, err := readBearerToken(authConfig); err != nil {
+			return nil, err
 		}
-		log.Info("Configured HTTP client with OAuth")
 	}
 
 	ac := &AuthenticatedClient{
@@ -106,31 +99,58 @@ func NewAuthenticatedClient(authConfig *AuthConfig) (*AuthenticatedClient, error
 	return ac, nil
 }
 
-// Do performs an HTTP request with authentication
-func (ac *AuthenticatedClient) Do(req *http.Request) (*http.Response, error) {
-	if ac.authConfig.EnableOAuth {
-		// Never transmit the bearer token over cleartext.
-		if req.URL.Scheme != "https" {
-			return nil, fmt.Errorf("refusing to send OAuth bearer token over non-HTTPS URL %q", req.URL.Redacted())
-		}
-		// Re-read the token on every request: projected ServiceAccount tokens
-		// are rotated on disk before expiry, so a value cached at construction
-		// time would eventually be rejected by the server.
-		token, err := ac.authConfig.GetOAuthToken()
-		if err != nil {
-			return nil, fmt.Errorf("failed to read OAuth token: %v", err)
-		}
-		token = strings.TrimSpace(token)
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
-		}
-	}
+// authenticatedTransport applies credentials to each HTTPS request, including
+// requests created by net/http after the redirect policy accepts a redirect.
+type authenticatedTransport struct {
+	*http.Transport
+	config *AuthConfig
+}
 
-	// Add content-type if not already set
+func (t *authenticatedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme != "https" {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, fmt.Errorf("refusing authenticated request to non-HTTPS URL %q", req.URL.Redacted())
+	}
+	if t.config.EnableOAuth {
+		token, err := readBearerToken(t.config)
+		if err != nil {
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			return nil, err
+		}
+		req = req.Clone(req.Context())
+		if req.Header == nil {
+			req.Header = make(http.Header)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return t.Transport.RoundTrip(req)
+}
+
+func readBearerToken(config *AuthConfig) (string, error) {
+	token, err := config.GetOAuthToken()
+	if err != nil {
+		return "", fmt.Errorf("failed to read OAuth token: %w", err)
+	}
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return "", fmt.Errorf("OAuth token file is empty")
+	}
+	return token, nil
+}
+
+// Do sends a request, adding the legacy JSON content type when absent.
+func (ac *AuthenticatedClient) Do(req *http.Request) (*http.Response, error) {
 	if req.Header.Get("Content-Type") == "" {
+		req = req.Clone(req.Context())
+		if req.Header == nil {
+			req.Header = make(http.Header)
+		}
 		req.Header.Set("Content-Type", "application/json")
 	}
-
 	return ac.client.Do(req)
 }
 
@@ -185,7 +205,7 @@ func (ac *AuthenticatedClient) GetAuthConfig() *AuthConfig {
 }
 
 // RefreshOAuthToken verifies the OAuth token is currently readable from the
-// service account token file. Do reloads the token on every request, so callers
+// service account token file. The transport reloads the token on every request, so callers
 // no longer need to invoke this to pick up a rotated token; it is retained to
 // let callers proactively surface a missing/unreadable token file.
 func (ac *AuthenticatedClient) RefreshOAuthToken() error {
@@ -193,7 +213,7 @@ func (ac *AuthenticatedClient) RefreshOAuthToken() error {
 		return nil
 	}
 
-	if _, err := ac.authConfig.GetOAuthToken(); err != nil {
+	if _, err := readBearerToken(ac.authConfig); err != nil {
 		return fmt.Errorf("failed to refresh OAuth token: %v", err)
 	}
 

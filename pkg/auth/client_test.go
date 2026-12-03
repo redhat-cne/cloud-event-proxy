@@ -20,6 +20,7 @@ package auth
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 
 	restapi "github.com/redhat-cne/rest-api/v2"
@@ -67,7 +68,7 @@ func TestNewAuthenticatedClient_MTLS(t *testing.T) {
 	ac, err := NewAuthenticatedClient(cfg)
 	require.NoError(t, err)
 	assert.True(t, ac.IsAuthenticated())
-	tr, ok := ac.GetClient().Transport.(*http.Transport)
+	tr, ok := ac.GetClient().Transport.(*authenticatedTransport)
 	require.True(t, ok)
 	assert.NotNil(t, tr.TLSClientConfig)
 }
@@ -94,8 +95,11 @@ func TestDo_OAuthRejectsCleartext(t *testing.T) {
 	require.NoError(t, err)
 
 	req, _ := http.NewRequest("GET", "http://insecure.example.com/x", nil)
-	_, err = ac.Do(req)
-	assert.Error(t, err, "bearer token must not be sent over cleartext http")
+	response, requestErr := ac.Do(req)
+	if response != nil {
+		response.Body.Close()
+	}
+	assert.Error(t, requestErr, "bearer token must not be sent over cleartext http")
 }
 
 func TestDo_OAuthSetsBearerOverHTTPS(t *testing.T) {
@@ -112,13 +116,45 @@ func TestDo_OAuthSetsBearerOverHTTPS(t *testing.T) {
 	ac, err := NewAuthenticatedClient(cfg)
 	require.NoError(t, err)
 	// Trust the test server's TLS cert (same-package access to the unexported client).
-	ac.client = ts.Client()
+	ac.client.Transport.(*authenticatedTransport).Transport = ts.Client().Transport.(*http.Transport)
 
 	resp, err := ac.Get(ts.URL)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	assert.Equal(t, "Bearer the-token", gotAuth)
 	assert.Equal(t, "application/json", gotCT, "default content-type must be set")
+}
+
+func TestAuthenticatedTransportReloadsTokenOnRedirect(t *testing.T) {
+	tokenPath := writeFile(t, "token", "original-token")
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/start" {
+			assert.Equal(t, "Bearer original-token", r.Header.Get("Authorization"))
+			if err := os.WriteFile(tokenPath, []byte("rotated-token"), 0600); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			http.Redirect(w, r, "/events", http.StatusTemporaryRedirect)
+			return
+		}
+		assert.Equal(t, "Bearer rotated-token", r.Header.Get("Authorization"))
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer ts.Close()
+
+	ac, err := NewAuthenticatedClient(&AuthConfig{AuthConfig: &restapi.AuthConfig{
+		EnableOAuth: true, ServiceAccountToken: tokenPath,
+	}})
+	require.NoError(t, err)
+	client := ac.GetClient()
+	client.Transport.(*authenticatedTransport).Transport = ts.Client().Transport.(*http.Transport)
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/start", nil)
+	require.NoError(t, err)
+	response, err := client.Do(req)
+	require.NoError(t, err)
+	defer response.Body.Close()
+	assert.Equal(t, http.StatusNoContent, response.StatusCode)
+	assert.Empty(t, req.Header.Get("Authorization"))
 }
 
 func TestHTTPMethods_NoAuth(t *testing.T) {

@@ -229,7 +229,7 @@ func callbackAuthMiddleware(next http.Handler) http.Handler {
 		// mTLS: require a client certificate the TLS handshake already verified
 		// against the configured CA pool.
 		if authConfig.EnableMTLS {
-			if req.TLS == nil || len(req.TLS.PeerCertificates) == 0 {
+			if req.TLS == nil || len(req.TLS.VerifiedChains) == 0 {
 				log.Warnf("mTLS required but no client certificate provided for %s", req.URL.Path)
 				http.Error(w, "Client certificate required", http.StatusUnauthorized)
 				return
@@ -237,13 +237,13 @@ func callbackAuthMiddleware(next http.Handler) http.Handler {
 		}
 		// OAuth: require and validate a bearer token.
 		if authConfig.EnableOAuth {
-			authHeader := req.Header.Get("Authorization")
-			if !strings.HasPrefix(authHeader, "Bearer ") {
+			scheme, credential, ok := strings.Cut(req.Header.Get("Authorization"), " ")
+			token := strings.TrimSpace(credential)
+			if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
 				log.Warnf("OAuth required but no bearer token provided for %s", req.URL.Path)
 				http.Error(w, "Bearer token required", http.StatusUnauthorized)
 				return
 			}
-			token := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
 			// Fail closed: OAuth is enabled but no validator was installed.
 			if callbackTokenValidator == nil {
 				log.Error("OAuth enabled but no TokenReview validator configured; rejecting callback")
