@@ -424,7 +424,8 @@ func (p *PTPEventManager) processDownEvent(profileName, processName string, ptpS
 		//  set ts2phc stats to FREERUN
 		// this should generate PTP stat as free run by event manager
 		for iface := range ptpStats {
-			if iface != ClockRealTime && iface != master {
+			// Composite GM state is updated by ParseGMLogs.
+			if iface != ClockRealTime && iface != master && iface != stats.GMMainClockName {
 				ptpStats[iface].SetLastOffset(FreeRunOffsetValue)
 				ptpStats[iface].SetLastSyncState(ptp.FREERUN)
 				aliasValue := alias.GetAlias(string(iface))
