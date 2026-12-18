@@ -11,9 +11,9 @@ aliases:
     - vitus133
 
   cloud-event-proxy-approvers:
-    - aneeshkp
-    - josephdrichard
+    - edcdavid
     - jzding
+    - lack
     - nocturnalastro
-    - rdavid
+    - sebsoto
     - vitus133
