@@ -2,12 +2,11 @@
 
 aliases:
   cloud-event-proxy-reviewers:
-    - aneeshkp
-    - atyronesmith
-    - josephdrichard
+    - edcdavid
     - jzding
+    - lack
     - nocturnalastro
-    - rdavid
+    - sebsoto
     - vitus133
 
   cloud-event-proxy-approvers:
