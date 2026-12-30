@@ -49,10 +49,12 @@ import (
 	log "github.com/sirupsen/logrus"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/redhat-cne/cloud-event-proxy/pkg/auth"
 	"github.com/redhat-cne/cloud-event-proxy/pkg/common"
 	"github.com/redhat-cne/cloud-event-proxy/pkg/plugins"
 	"github.com/redhat-cne/cloud-event-proxy/pkg/restclient"
 	apiMetrics "github.com/redhat-cne/rest-api/pkg/localmetrics"
+	restapi "github.com/redhat-cne/rest-api/v2"
 	"github.com/redhat-cne/sdk-go/pkg/channel"
 	sdkMetrics "github.com/redhat-cne/sdk-go/pkg/localmetrics"
 	v1event "github.com/redhat-cne/sdk-go/v1/event"
@@ -79,10 +81,27 @@ var (
 	pluginHandler           plugins.Handler
 	nodeName                string
 	namespace               string
+	authConfigPath          string
+
+	// authenticatedPushClient carries the configured credentials for HTTPS callbacks.
+	authenticatedPushClient   *restclient.Rest
+	pushAuthenticationEnabled bool
 
 	// Git commit of current build set at build time
 	GitCommit = "Undefined"
 )
+
+// pushClientFor selects a client for event delivery. Authentication requires
+// HTTPS even when a subscription was saved before security was enabled.
+func pushClientFor(endpoint *types.URI) *restclient.Rest {
+	if !pushAuthenticationEnabled {
+		return restclient.New()
+	}
+	if endpoint == nil || endpoint.Scheme != "https" {
+		return nil
+	}
+	return authenticatedPushClient
+}
 
 func getMajorVersion(version string) (int, error) {
 	if version == "" {
@@ -136,8 +155,43 @@ func main() {
 	// the configmap entry is restored on restart.
 	flag.BoolVar(&configMapCleanup, "configmap-cleanup", false,
 		"Also delete subscriber entries from the configmap upon connection loss.")
+	flag.StringVar(&authConfigPath, "auth-config", "", "Path to authentication configuration file for mTLS and OAuth.")
 
 	flag.Parse()
+
+	// Load authentication configuration if provided
+	var authConfig *restapi.AuthConfig
+	if authConfigPath != "" {
+		var err error
+		authConfig, err = restapi.LoadAuthConfig(authConfigPath)
+		if err != nil {
+			log.Fatalf("Failed to load authentication configuration from %s: %v", authConfigPath, err)
+		}
+		log.Infof("Authentication configuration loaded: %s", authConfig.GetConfigSummary())
+
+		// Build the client used to PUSH events to subscriber callback endpoints.
+		// A subscriber in a separate POD/VM registers an https:// EndpointURI
+		// (O-RAN CR-0003), and clause 4.1.1/3.2 require that push to be protected
+		// by mTLS and/or OAuth. Load the client-role config (which adds the
+		// producer's client cert/key paths on top of the shared server config)
+		// and, if push credentials are present, build an authenticated client.
+		pushAuthConfig, perr := auth.LoadAuthConfig(authConfigPath)
+		if perr != nil {
+			log.Fatalf("Failed to load push authentication configuration from %s: %v", authConfigPath, perr)
+		}
+		pushAuthenticationEnabled = pushAuthConfig.IsAuthenticationEnabled()
+		if pushAuthenticationEnabled {
+			if authenticatedPushClient, err = restclient.NewAuthenticated(pushAuthConfig); err != nil {
+				// Inbound requests can still succeed while secured HTTPS delivery is unavailable.
+				log.Warnf("push client will not present credentials (%v); events pushed to https:// subscriber endpoints will fail until producer client cert/token are configured", err)
+				authenticatedPushClient = nil
+			} else {
+				log.Info("Authenticated push client configured for secured subscriber callbacks")
+			}
+		}
+	} else {
+		log.Info("No authentication configuration provided, running without authentication")
+	}
 
 	// Register metrics
 	localmetrics.RegisterMetrics()
@@ -213,7 +267,7 @@ func main() {
 		scConfig.APIPath)
 
 	// Enable pub/sub services
-	err = common.StartPubSubService(scConfig)
+	err = common.StartPubSubService(scConfig, authConfig)
 	if err != nil {
 		log.Fatal("pub/sub service API failed to start.")
 	}
@@ -266,7 +320,11 @@ func ProcessOutChannel(wg *sync.WaitGroup, scConfig *common.SCConfiguration) {
 			}
 			if pub.EndPointURI != nil {
 				log.Debugf("posting acknowledgment with status: %s to publisher: %s", status, pub.EndPointURI)
-				restClient := restclient.New()
+				restClient := pushClientFor(pub.EndPointURI)
+				if restClient == nil {
+					log.Errorf("no authenticated push client for secured callback %s; skipping acknowledgment", pub.EndPointURI)
+					return
+				}
 				if _, err := restClient.Post(pub.EndPointURI,
 					[]byte(fmt.Sprintf(`{eventId:"%s",status:"%s"}`, pub.ID, status))); err != nil {
 					log.Errorf("error posting acknowledgment at %s : %s", pub.EndPointURI, err)
@@ -305,7 +363,12 @@ func ProcessOutChannel(wg *sync.WaitGroup, scConfig *common.SCConfiguration) {
 					} else if sub, ok := scConfig.PubSubAPI.HasSubscription(d.Address); ok {
 						// V1 only
 						if sub.EndPointURI != nil {
-							restClient := restclient.New()
+							restClient := pushClientFor(sub.EndPointURI)
+							if restClient == nil {
+								log.Errorf("no authenticated push client for secured callback %s; skipping event", sub.EndPointURI)
+								postHandler(fmt.Errorf("no authenticated push client for %s", sub.EndPointURI), sub.EndPointURI, d.Address)
+								continue
+							}
 							event.ID = sub.ID // set ID to the subscriptionID
 							err = restClient.PostEvent(sub.EndPointURI, event)
 							postHandler(err, sub.EndPointURI, d.Address)
@@ -317,9 +380,14 @@ func ProcessOutChannel(wg *sync.WaitGroup, scConfig *common.SCConfiguration) {
 						// V2
 						eventSubscribers := scConfig.SubscriberAPI.GetClientIDAddressByResource(d.Address)
 						if len(eventSubscribers) != 0 {
-							restClient := restclient.New()
 							for clientID, endPointURI := range eventSubscribers {
 								if endPointURI != nil {
+									restClient := pushClientFor(endPointURI)
+									if restClient == nil {
+										log.Errorf("no authenticated push client for secured callback %s; skipping event", endPointURI)
+										localmetrics.UpdateEventReceivedCount(d.Address, localmetrics.FAILED)
+										continue
+									}
 									log.Infof("post events %s to subscriber %s", d.Address, endPointURI)
 									// make sure event ID is unique
 									event.ID = uuid.New().String()
